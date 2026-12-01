@@ -1593,6 +1593,10 @@ static void noteUnalignedTexture(MTLTextureDescriptor *d,NSUInteger offset,NSUIn
 @property(nonatomic,strong) id storage;          // what keeps the metallib's bytes mapped: its functions' bitcode, for stitching
 @property(nonatomic) const uint8_t *bytes;
 @property(nonatomic) size_t length;
+#if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
+@property(nonatomic,strong) id appleReflectionLibrary;
+@property(nonatomic) BOOL appleReflectionLibraryResolved;
+#endif
 - (id<MTLFunction>)nb_newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values zeroRest:(BOOL)zeroRest
                                     error:(NSError **)error;
 @end
@@ -1605,6 +1609,10 @@ static void noteUnalignedTexture(MTLTextureDescriptor *d,NSUInteger offset,NSUIn
 @property(nonatomic,strong) NBLibrary *library;      // where it came from (stitching reads its bitcode), and the values it was
 @property(nonatomic,strong) NSData *bitCodeHashData;
 #if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
+@property(nonatomic,strong) id appleReflectionFunction;
+@property(nonatomic) BOOL appleReflectionFunctionResolved;
+@property(nonatomic,strong) MTLType *cachedReturnType;
+@property(nonatomic) BOOL returnTypeResolved;
 @property(nonatomic,strong) NSArray *cachedArguments;
 @property(nonatomic) BOOL argumentsResolved;
 #endif
@@ -4327,13 +4335,131 @@ static id computeReflection(const NmbComputePipelineDescriptor *p) {
  return reflection;
 }
 #if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
-// iOS 16 CoreImage inspects -[_MTLFunction arguments] (private Metal SPI returning NSArray<MTLArgument *> *)
-// to validate kernel parameters (such as scalar float arguments in PortraitFilters' _pf_mixKernel1).
+// iOS 16 CoreImage (CIKernelReflection::reflect) inspects -[_MTLFunction returnType] and -[_MTLFunction arguments]
+// (plus MTLArgument/MTLType SPI getters -dataTypeDescription, -typeName, and -members).
+// Delegate to Apple's own _MTLDevice/-_MTLLibrary/-_MTLFunction metadata parser on the raw MTLB bytes first so
+// CoreImage gets authentic MTLType/MTLArgument reflection objects (including cikernel public metadata), with a
+// pipeline-reflection fallback that implements the same SPI selectors.
+@interface NBDataType : MTLType
+@property(nonatomic) MTLDataType dataTypeValue;
+@property(nonatomic,copy) NSString *typeNameValue;
+@end
+@implementation NBDataType
+- (MTLDataType)dataType {return _dataTypeValue;}
+- (NSString *)typeName {return _typeNameValue;}
+@end
+@implementation NBTextureReferenceType (NBTypeNameSPI)
+- (NSString *)typeName {return self.json[@"typeName"];}
+@end
+@implementation NBPointerType (NBTypeNameSPI)
+- (NSString *)typeName {return self.json[@"typeName"];}
+@end
+@implementation NBArrayType (NBTypeNameSPI)
+- (NSString *)typeName {return self.json[@"typeName"];}
+@end
+@implementation NBStructMember (NBTypeNameSPI)
+- (NSString *)typeName {return self.json[@"typeName"];}
+@end
+@implementation NBStructType (NBTypeNameSPI)
+- (NSString *)typeName {return nil;}
+@end
+@implementation NBArgument (NBArgumentReflectionSPI)
+- (MTLType *)dataTypeDescription {
+ if(MTLStructType *st=self.bufferStructType)return st;
+ if(MTLPointerType *pt=self.bufferPointerType)return pt;
+ NBDataType *dt=[NBDataType new];
+ dt.dataTypeValue=(self.type==MTLArgumentTypeBuffer)?self.bufferDataType:
+                  (self.type==MTLArgumentTypeTexture)?MTLDataTypeTexture:
+                  (self.type==MTLArgumentTypeSampler)?MTLDataTypeSampler:MTLDataTypeNone;
+ dt.typeNameValue=self.json[@"typeName"];
+ return dt;
+}
+- (NSString *)typeName {return self.json[@"typeName"];}
+- (NSArray<MTLStructMember *> *)members {return self.bufferStructType.members;}
+@end
+static id appleReflectionFunctionFor(NBFunction *function) {
+ @synchronized(function) {
+  if(function.appleReflectionFunctionResolved)return function.appleReflectionFunction;
+  function.appleReflectionFunctionResolved=YES;
+  NBLibrary *library=function.library;
+  NSString *lookupName=function.sourceName?:function.name;
+  if(!library || !lookupName.length || !gDeviceObject)return nil;
+  static thread_local bool inReflection=false;
+  if(inReflection)return nil;
+  inReflection=true;
+  id appleFn=nil;
+  @try {
+   id appleLib=nil;
+   @synchronized(library) {
+    if(!library.appleReflectionLibraryResolved) {
+     library.appleReflectionLibraryResolved=YES;
+     const uint8_t *bytes=library.bytes;
+     const size_t length=library.length;
+     if(bytes && length>=88 && !memcmp(bytes,"MTLB",4)) {
+      Class base=objc_getClass("_MTLDevice");
+      SEL newLibSel=@selector(newLibraryWithData:error:);
+      Method m=base?class_getInstanceMethod(base,newLibSel):nullptr;
+      if(m) {
+       dispatch_data_t ddata=dispatch_data_create(bytes,length,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+       NSError *err=nil;
+       typedef void *(*NBNewLibraryDataIMP)(id,SEL,dispatch_data_t,NSError **);
+       void *rawLib=((NBNewLibraryDataIMP)method_getImplementation(m))(gDeviceObject,newLibSel,ddata,&err);
+       library.appleReflectionLibrary=rawLib?(__bridge_transfer id)rawLib:nil;
+      }
+     }
+    }
+    appleLib=library.appleReflectionLibrary;
+   }
+   if(appleLib) {
+    if([appleLib respondsToSelector:@selector(newFunctionWithName:)]) {
+     typedef void *(*NBNewFunctionIMP)(id,SEL,NSString *);
+     void *rawFn=((NBNewFunctionIMP)objc_msgSend)(appleLib,@selector(newFunctionWithName:),lookupName);
+     appleFn=rawFn?(__bridge_transfer id)rawFn:nil;
+    }
+    if(!appleFn && [appleLib respondsToSelector:sel_registerName("newExternFunctionWithName:")]) {
+     typedef void *(*NBNewExternIMP)(id,SEL,NSString *);
+     void *rawFn=((NBNewExternIMP)objc_msgSend)(appleLib,sel_registerName("newExternFunctionWithName:"),lookupName);
+     appleFn=rawFn?(__bridge_transfer id)rawFn:nil;
+    }
+   }
+  } @catch(NSException *e) {
+   (void)e;
+   appleFn=nil;
+  }
+  inReflection=false;
+  function.appleReflectionFunction=appleFn;
+  return appleFn;
+ }
+}
 @implementation NBFunction (NBFunctionArguments)
+- (MTLType *)returnType {
+ @synchronized(self) {
+  if(self.returnTypeResolved)return self.cachedReturnType;
+  self.returnTypeResolved=YES;
+  id afn=appleReflectionFunctionFor(self);
+  if(afn && [afn respondsToSelector:sel_registerName("returnType")]) {
+   @try {
+    MTLType *rt=((MTLType *(*)(id,SEL))objc_msgSend)(afn,sel_registerName("returnType"));
+    if(rt){self.cachedReturnType=rt;return rt;}
+   } @catch(NSException *e) {(void)e;}
+  }
+  NBDataType *fallback=[NBDataType new];
+  fallback.dataTypeValue=MTLDataTypeNone;
+  self.cachedReturnType=fallback;
+  return self.cachedReturnType;
+ }
+}
 - (NSArray *)arguments {
  @synchronized(self) {
   if(self.argumentsResolved)return self.cachedArguments;
   self.argumentsResolved=YES;
+  id afn=appleReflectionFunctionFor(self);
+  if(afn && [afn respondsToSelector:@selector(arguments)]) {
+   @try {
+    NSArray *args=((NSArray *(*)(id,SEL))objc_msgSend)(afn,@selector(arguments));
+    if(args){self.cachedArguments=args;return args;}
+   } @catch(NSException *e) {(void)e;}
+  }
   if(!self.handle)return nil;
   NSDictionary *json=nil;
   NSArray *bindings=nil;
