@@ -4843,10 +4843,14 @@ static void fillBaseLimits(id device);
   SEL initSel=sel_registerName("initWithTargetData:cacheUUID:pluginPath:device:compilerFlags:");
   if(!cls || ![cls instancesRespondToSelector:initSel])return;
   uint8_t uuid[32]={};
+  // AGXCompilerCore's targetData parser (ldp w19, w22, [x0]; ldr w23, [x0, #8]) reads a 12-byte
+  // header {gpu_id, str1_len, str2_len} without checking for NULL; dispatch_data_empty passes x0=0.
+  const uint32_t targetHeader[3]={0,0,0};
+  dispatch_data_t targetData=dispatch_data_create(targetHeader,sizeof targetHeader,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
   NSString *pluginPath=@"/System/Library/PrivateFrameworks/AGXCompilerCore.framework/AGXCompilerCore";
   typedef id (*NBCompilerInitIMP)(id,SEL,dispatch_data_t,const uint8_t *,NSString *,id,uint64_t);
   id obj=[cls alloc];
-  if(obj)sCompiler=((NBCompilerInitIMP)objc_msgSend)(obj,initSel,dispatch_data_empty,uuid,pluginPath,nil,0);
+  if(obj)sCompiler=((NBCompilerInitIMP)objc_msgSend)(obj,initSel,targetData,uuid,pluginPath,nil,0);
  });
  return sCompiler;
 }
