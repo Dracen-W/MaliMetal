@@ -4845,7 +4845,8 @@ static void fillBaseLimits(id device);
   uint8_t uuid[32]={};
   // AGXCompilerCore's targetData parser (ldp w19, w22, [x0]; ldr w23, [x0, #8]) reads a 12-byte
   // header {gpu_id, str1_len, str2_len} without checking for NULL; dispatch_data_empty passes x0=0.
-  const uint32_t targetHeader[3]={0,0,0};
+  // 0x1000a = Apple G10 (A11 / iPhone X) architecture ID accepted by AGXCompilerCore.
+  const uint32_t targetHeader[3]={0x1000au,0,0};
   dispatch_data_t targetData=dispatch_data_create(targetHeader,sizeof targetHeader,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
   NSString *pluginPath=@"/System/Library/PrivateFrameworks/AGXCompilerCore.framework/AGXCompilerCore";
   typedef id (*NBCompilerInitIMP)(id,SEL,dispatch_data_t,const uint8_t *,NSString *,id,uint64_t);
