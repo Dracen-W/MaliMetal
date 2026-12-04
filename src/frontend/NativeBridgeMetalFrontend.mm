@@ -767,6 +767,122 @@ static void shaderCacheWrite(NSString *path,NSData *metallib,NSString *warnings)
 // and refused.
 static char gCompilerLoaded[16]="untried";
 static std::atomic<uint32_t> gStitchMade,gStitchFailed;
+#if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
+// On iOS 16, sandboxed daemons such as mediaserverd enforce strict syscall filters that kill
+// in-process MTLCompiler.framework / LLVM codegen (OS_REASON_SANDBOX code 1 / SIGKILL).
+// Route compiler requests out-of-process to com.apple.MTLCompilerService via XPC using the
+// exact dictionary keys Metal.framework's MTLCompilerConnectionManager sends.
+static NSData *codeGenRequest(uint32_t type,const std::vector<uint8_t> &request,NSString **warnings,NSString **failure) {
+ struct NBXpcApi {
+  void *(*conn_create)(const char *,dispatch_queue_t);
+  void (*conn_set_handler)(void *,void (^)(void *));
+  void (*conn_resume)(void *);
+  void (*conn_cancel)(void *);
+  void *(*conn_send_sync)(void *,void *);
+  void *(*dict_create)(const char *const *,void *const *,size_t);
+  void (*dict_set_u64)(void *,const char *,uint64_t);
+  void (*dict_set_data)(void *,const char *,const void *,size_t);
+  void (*dict_set_str)(void *,const char *,const char *);
+  uint64_t (*dict_get_u64)(void *,const char *);
+  const char *(*dict_get_str)(void *,const char *);
+  const void *(*dict_get_data)(void *,const char *,size_t *);
+  const void *(*get_type)(void *);
+  void (*release)(void *);
+  const void *type_dict;
+  bool ready;
+ };
+ static NBXpcApi xpc={};
+ static unsigned char compilerUuid[16];
+ static dispatch_once_t once;
+ static std::mutex lock;
+ static void *xpcConn=nullptr;
+ dispatch_once(&once,^{
+  xpc.conn_create=(void *(*)(const char *,dispatch_queue_t))dlsym(RTLD_DEFAULT,"xpc_connection_create");
+  xpc.conn_set_handler=(void (*)(void *,void (^)(void *)))dlsym(RTLD_DEFAULT,"xpc_connection_set_event_handler");
+  xpc.conn_resume=(void (*)(void *))dlsym(RTLD_DEFAULT,"xpc_connection_resume");
+  xpc.conn_cancel=(void (*)(void *))dlsym(RTLD_DEFAULT,"xpc_connection_cancel");
+  xpc.conn_send_sync=(void *(*)(void *,void *))dlsym(RTLD_DEFAULT,"xpc_connection_send_message_with_reply_sync");
+  xpc.dict_create=(void *(*)(const char *const *,void *const *,size_t))dlsym(RTLD_DEFAULT,"xpc_dictionary_create");
+  xpc.dict_set_u64=(void (*)(void *,const char *,uint64_t))dlsym(RTLD_DEFAULT,"xpc_dictionary_set_uint64");
+  xpc.dict_set_data=(void (*)(void *,const char *,const void *,size_t))dlsym(RTLD_DEFAULT,"xpc_dictionary_set_data");
+  xpc.dict_set_str=(void (*)(void *,const char *,const char *))dlsym(RTLD_DEFAULT,"xpc_dictionary_set_string");
+  xpc.dict_get_u64=(uint64_t (*)(void *,const char *))dlsym(RTLD_DEFAULT,"xpc_dictionary_get_uint64");
+  xpc.dict_get_str=(const char *(*)(void *,const char *))dlsym(RTLD_DEFAULT,"xpc_dictionary_get_string");
+  xpc.dict_get_data=(const void *(*)(void *,const char *,size_t *))dlsym(RTLD_DEFAULT,"xpc_dictionary_get_data");
+  xpc.get_type=(const void *(*)(void *))dlsym(RTLD_DEFAULT,"xpc_get_type");
+  xpc.release=(void (*)(void *))dlsym(RTLD_DEFAULT,"xpc_release");
+  xpc.type_dict=dlsym(RTLD_DEFAULT,"_xpc_type_dictionary");
+  xpc.ready=xpc.conn_create && xpc.conn_set_handler && xpc.conn_resume && xpc.conn_cancel &&
+            xpc.conn_send_sync && xpc.dict_create && xpc.dict_set_u64 && xpc.dict_set_data &&
+            xpc.dict_set_str && xpc.dict_get_u64 && xpc.dict_get_str && xpc.dict_get_data &&
+            xpc.get_type && xpc.release && xpc.type_dict;
+  strlcpy(gCompilerLoaded,xpc.ready?"xpc":"none",sizeof gCompilerLoaded);
+  static const char kUuidSeed[]="com.apple.MTLCompilerService:ios16:0x1000a";
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(kUuidSeed,(CC_LONG)(sizeof kUuidSeed-1),digest);
+  memcpy(compilerUuid,digest,sizeof compilerUuid);
+ });
+ if(!xpc.ready){*failure=@"MTLCompilerService XPC is not available";return nil;}
+ NSString *cachedName=shaderCacheName(compilerUuid,type,request);
+ NSString *cached=shaderCachePath(cachedName);
+ NSData *kept=nil;NSString *keptWarnings=nil;
+ if(shaderCacheRead(cached,cachedName,&kept,&keptWarnings)) {
+  gCompileCached++;
+  *warnings=keptWarnings;*failure=nil;
+  return kept;
+ }
+ const uint32_t targetHeader[3]={0x1000au,0,0};
+ void *msg=xpc.dict_create(nullptr,nullptr,0);
+ xpc.dict_set_u64(msg,"requestType",type);
+ xpc.dict_set_data(msg,"targetData",targetHeader,sizeof targetHeader);
+ xpc.dict_set_data(msg,"data",request.data(),request.size());
+ xpc.dict_set_str(msg,"pluginPath","/System/Library/PrivateFrameworks/AGXCompilerCore.framework/AGXCompilerCore");
+ if(const char *prog=getprogname())xpc.dict_set_str(msg,"client_name",prog);
+ NSData *metallib=nil;
+ NSString *warned=nil,*message=nil;
+ {
+  std::lock_guard<std::mutex> guard(lock);
+  const uint64_t compileBegan=nowUs();
+  void *reply=nullptr;
+  for(int attempt=0;attempt<2;attempt++) {
+   if(!xpcConn) {
+    xpcConn=xpc.conn_create("com.apple.MTLCompilerService",nullptr);
+    if(!xpcConn)break;
+    xpc.conn_set_handler(xpcConn,^(void *event){(void)event;});
+    xpc.conn_resume(xpcConn);
+   }
+   reply=xpc.conn_send_sync(xpcConn,msg);
+   if(reply && xpc.get_type(reply)==xpc.type_dict)break;
+   if(reply){xpc.release(reply);reply=nullptr;}
+   xpc.conn_cancel(xpcConn);
+   xpc.release(xpcConn);
+   xpcConn=nullptr;
+  }
+  gTimeCompile.add(compileBegan);
+  if(!reply) {
+   message=@"MTLCompilerService did not answer";
+  } else {
+   const uint64_t status=xpc.dict_get_u64(reply,"error");
+   const char *why=xpc.dict_get_str(reply,"errorMessage");
+   size_t length=0;
+   const void *bytes=xpc.dict_get_data(reply,"reply",&length);
+   uint32_t header=0,warning=0;
+   if(bytes && length>=16){memcpy(&header,(const uint8_t *)bytes+8,4);memcpy(&warning,(const uint8_t *)bytes+12,4);}
+   if(status || !bytes || length<16 || (uint64_t)header+warning>length) {
+    message=why && *why?@(why):[NSString stringWithFormat:@"MTLCompilerService failed (status %llu)",status];
+   } else {
+    if(warning)warned=[[NSString alloc] initWithBytes:(const uint8_t *)bytes+header length:warning encoding:NSUTF8StringEncoding];
+    metallib=[NSData dataWithBytes:(const uint8_t *)bytes+header+warning length:length-header-warning];
+   }
+   xpc.release(reply);
+  }
+ }
+ xpc.release(msg);
+ *warnings=warned;*failure=message;
+ if(!message)shaderCacheWrite(cached,metallib,warned);
+ return message?nil:metallib;
+}
+#else
 static NSData *codeGenRequest(uint32_t type,const std::vector<uint8_t> &request,NSString **warnings,NSString **failure) {
  static void *service;
  static void (*build)(void *,void *,uint32_t,const void *,size_t,NBCodeGenReply);
@@ -862,6 +978,7 @@ static NSData *codeGenRequest(uint32_t type,const std::vector<uint8_t> &request,
  if(!message)shaderCacheWrite(cached,metallib,warned);
  return message?nil:metallib;
 }
+#endif
 // Metal source, request 13: two little-endian u64 lengths, the source NUL-padded to a multiple of 4 bytes and the arguments
 // NUL-terminated.
 // DEBUG: NATIVE_METAL_DUMP_TESS=1 writes to standard error every Metal source with a patch function, and every tessellation
