@@ -947,17 +947,7 @@ static void journal(const std::string &line) {
 // A selector this file lacks (iPadOS 27's QuartzCore sends setResponsibleTaskIDs:count: to every command buffer, which 17 never did): answered
 // once as a no-op returning nil/0, and noted once, instead of the NSInvalidArgumentException that ended the render server. respondsToSelector:
 // still answers NO, so a caller that asks first keeps its own fallback.
-#if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
-static char gDiagLastMissing[24] = "none";
-#endif
 static NSMethodSignature *missingSignature(id self,SEL selector) {
-#if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
- {
-  const char *c = self ? class_getName(object_getClass(self)) : "?";
-  const char *s = selector ? sel_getName(selector) : "?";
-  snprintf(gDiagLastMissing, sizeof(gDiagLastMissing), "%.10s.%.12s", c, s);
- }
-#endif
  static std::mutex lock;static std::unordered_set<std::string> seen;
  std::string key=std::string(class_getName(object_getClass(self)))+" "+sel_getName(selector);
  {std::lock_guard<std::mutex> hold(lock);if(!seen.insert(key).second)return [NSMethodSignature signatureWithObjCTypes:"@@:"];}
@@ -4350,46 +4340,6 @@ static id computeReflection(const NmbComputePipelineDescriptor *p) {
 // Delegate to Apple's own _MTLDevice/-_MTLLibrary/-_MTLFunction metadata parser on the raw MTLB bytes first so
 // CoreImage gets authentic MTLType/MTLArgument reflection objects (including cikernel public metadata), with a
 // pipeline-reflection fallback that implements the same SPI selectors.
-
-// TEMPORARY DEBUG (v62b): capture iOS 16 CoreImage reflection state on mediaserverd uncaught exception / SIGABRT.
-#include <signal.h>
-static std::atomic<uint64_t> gDiagReflBits{0};
-static char gDiagLastFn[24] = "none";
-static __attribute__((noinline, noreturn)) void nbDiagTrap(uint64_t magic, uint64_t r0, const char *s1, const char *s2) {
- uint64_t x1=0,x2=0,x3=0,x4=0,x5=0,x6=0,x7=0;
- if(s1) { size_t n=strnlen(s1,24); memcpy(&x1,s1,n>8?8:n); if(n>8)memcpy(&x2,s1+8,n>16?8:n-8); if(n>16)memcpy(&x3,s1+16,n-16); }
- if(s2) { size_t n=strnlen(s2,32); memcpy(&x4,s2,n>8?8:n); if(n>8)memcpy(&x5,s2+8,n>16?8:n-8); if(n>16)memcpy(&x6,s2+16,n>24?8:n-16); if(n>24)memcpy(&x7,s2+24,n-24); }
- register uint64_t a0 asm("x0")=r0;
- register uint64_t a1 asm("x1")=x1;
- register uint64_t a2 asm("x2")=x2;
- register uint64_t a3 asm("x3")=x3;
- register uint64_t a4 asm("x4")=x4;
- register uint64_t a5 asm("x5")=x5;
- register uint64_t a6 asm("x6")=x6;
- register uint64_t a7 asm("x7")=x7;
- volatile uint64_t *p=(volatile uint64_t *)magic;
- asm volatile("str x0, [%0]" :: "r"(p), "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5), "r"(a6), "r"(a7) : "memory");
- __builtin_trap();
-}
-static void nbDiagOnUncaught(NSException *e) {
- const char *r = e.reason ? e.reason.UTF8String : (e.name ? e.name.UTF8String : "no_reason");
- nbDiagTrap(0xdead0062, gDiagReflBits.load(), gDiagLastMissing, r);
-}
-static void nbDiagOnSigabrt(int sig) {
- (void)sig;
- nbDiagTrap(0xdead0063, gDiagReflBits.load(), gDiagLastMissing, gDiagLastFn);
-}
-static void nbDiagInstallOnce() {
- static std::once_flag once;
- std::call_once(once, [](){
-  const char *prog = getprogname();
-  if(prog && strcmp(prog, "mediaserverd") == 0) {
-   NSSetUncaughtExceptionHandler(&nbDiagOnUncaught);
-   signal(SIGABRT, nbDiagOnSigabrt);
-  }
- });
-}
-
 @interface NBDataType : MTLType
 @property(nonatomic) MTLDataType dataTypeValue;
 @property(nonatomic,copy) NSString *typeNameValue;
@@ -4428,17 +4378,12 @@ static void nbDiagInstallOnce() {
 - (NSArray<MTLStructMember *> *)members {return self.bufferStructType.members;}
 @end
 static id appleReflectionFunctionFor(NBFunction *function) {
- nbDiagInstallOnce();
  @synchronized(function) {
   if(function.appleReflectionFunctionResolved)return function.appleReflectionFunction;
   function.appleReflectionFunctionResolved=YES;
   NBLibrary *library=function.library;
   NSString *lookupName=function.sourceName?:function.name;
-  uint64_t bits = 1ULL; // bit0: called
-  if(lookupName.UTF8String) snprintf(gDiagLastFn, sizeof(gDiagLastFn), "%.23s", lookupName.UTF8String);
-  bits |= ((uint64_t)(function.functionType & 0xff) << 24);
-  if(function.handle) bits |= (1ULL << 56);
-  if(!library || !lookupName.length || !gDeviceObject) { gDiagReflBits.store(bits); return nil; }
+  if(!library || !lookupName.length || !gDeviceObject)return nil;
   static thread_local bool inReflection=false;
   if(inReflection)return nil;
   inReflection=true;
@@ -4451,13 +4396,10 @@ static id appleReflectionFunctionFor(NBFunction *function) {
      const uint8_t *bytes=library.bytes;
      const size_t length=library.length;
      if(bytes && length>=88 && !memcmp(bytes,"MTLB",4)) {
-      bits |= (1ULL << 1);
-      bits |= ((uint64_t)(bytes[10] & 0xff) << 48);
       Class base=objc_getClass("_MTLDevice");
       SEL newLibSel=@selector(newLibraryWithData:error:);
       Method m=base?class_getInstanceMethod(base,newLibSel):nullptr;
       if(m) {
-       bits |= (1ULL << 2);
        dispatch_data_t ddata=dispatch_data_create(bytes,length,nullptr,DISPATCH_DATA_DESTRUCTOR_DEFAULT);
        NSError *err=nil;
        typedef void *(*NBNewLibraryDataIMP)(id,SEL,dispatch_data_t,NSError **);
@@ -4469,53 +4411,40 @@ static id appleReflectionFunctionFor(NBFunction *function) {
     appleLib=library.appleReflectionLibrary;
    }
    if(appleLib) {
-    bits |= (1ULL << 3);
     if([appleLib respondsToSelector:@selector(newFunctionWithName:)]) {
      typedef void *(*NBNewFunctionIMP)(id,SEL,NSString *);
      void *rawFn=((NBNewFunctionIMP)objc_msgSend)(appleLib,@selector(newFunctionWithName:),lookupName);
      appleFn=rawFn?(__bridge_transfer id)rawFn:nil;
     }
     if(!appleFn && [appleLib respondsToSelector:sel_registerName("newExternFunctionWithName:")]) {
-     bits |= (1ULL << 57);
      typedef void *(*NBNewExternIMP)(id,SEL,NSString *);
      void *rawFn=((NBNewExternIMP)objc_msgSend)(appleLib,sel_registerName("newExternFunctionWithName:"),lookupName);
      appleFn=rawFn?(__bridge_transfer id)rawFn:nil;
     }
-    if(appleFn) {
-     bits |= (1ULL << 4);
-     if([appleFn respondsToSelector:@selector(functionType)]) {
-      NSUInteger aft=((NSUInteger (*)(id,SEL))objc_msgSend)(appleFn,@selector(functionType));
-      bits |= ((uint64_t)(aft & 0xff) << 32);
-     }
-    }
    }
   } @catch(NSException *e) {
    (void)e;
-   bits |= (1ULL << 5);
    appleFn=nil;
   }
   inReflection=false;
-  gDiagReflBits.store(bits);
   function.appleReflectionFunction=appleFn;
   return appleFn;
  }
 }
 @implementation NBFunction (NBFunctionArguments)
 - (MTLType *)returnType {
- nbDiagInstallOnce();
  @synchronized(self) {
   if(self.returnTypeResolved)return self.cachedReturnType;
   self.returnTypeResolved=YES;
   id afn=appleReflectionFunctionFor(self);
   if(afn && [afn respondsToSelector:sel_registerName("returnType")]) {
-   @try {
-    MTLType *rt=((MTLType *(*)(id,SEL))objc_msgSend)(afn,sel_registerName("returnType"));
-    if(rt){
-     uint64_t b=gDiagReflBits.load() | (1ULL<<7) | ((uint64_t)(rt.dataType & 0xff) << 16);
-     gDiagReflBits.store(b);
-     self.cachedReturnType=rt;return rt;
-    }
-   } @catch(NSException *e) {(void)e; gDiagReflBits.fetch_or(1ULL<<59);}
+   __block MTLType *rt=nil;
+   onLargeStack(^{
+    @try {
+     rt=((MTLType *(*)(id,SEL))objc_msgSend)(afn,sel_registerName("returnType"));
+    } @catch(NSException *e) {(void)e;}
+   });
+   if(rt){self.cachedReturnType=rt;return rt;}
   }
   NBDataType *fallback=[NBDataType new];
   fallback.dataTypeValue=MTLDataTypeNone;
@@ -4524,20 +4453,18 @@ static id appleReflectionFunctionFor(NBFunction *function) {
  }
 }
 - (NSArray *)arguments {
- nbDiagInstallOnce();
  @synchronized(self) {
   if(self.argumentsResolved)return self.cachedArguments;
   self.argumentsResolved=YES;
   id afn=appleReflectionFunctionFor(self);
   if(afn && [afn respondsToSelector:@selector(arguments)]) {
-   @try {
-    NSArray *args=((NSArray *(*)(id,SEL))objc_msgSend)(afn,@selector(arguments));
-    if(args){
-     uint64_t b=gDiagReflBits.load() | (1ULL<<6) | ((uint64_t)(args.count & 0xff) << 8);
-     gDiagReflBits.store(b);
-     self.cachedArguments=args;return args;
-    }
-   } @catch(NSException *e) {(void)e; gDiagReflBits.fetch_or(1ULL<<58);}
+   __block NSArray *args=nil;
+   onLargeStack(^{
+    @try {
+     args=((NSArray *(*)(id,SEL))objc_msgSend)(afn,@selector(arguments));
+    } @catch(NSException *e) {(void)e;}
+   });
+   if(args){self.cachedArguments=args;return args;}
   }
   if(!self.handle)return nil;
   NSDictionary *json=nil;
@@ -4561,8 +4488,6 @@ static id appleReflectionFunctionFor(NBFunction *function) {
    }
   }
   self.cachedArguments=bindings?reflectionArguments(bindings):nil;
-  uint64_t fb = self.cachedArguments ? (self.cachedArguments.count & 0xff) : 0xffULL;
-  gDiagReflBits.fetch_or(fb << 40);
   return self.cachedArguments;
  }
 }
@@ -4904,6 +4829,28 @@ static void fillBaseLimits(id device);
 - (void)initFeatureQueries {}
 - (void)initGPUFamilySupport {}
 - (void)initWorkarounds {}
+#if TARGET_OS_IPHONE && defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < 170000)
+// iOS 16 -[_MTLFunctionInternal initializeStitchableFunctionMetadata] queries
+// [[self->_device compiler] reflectionWithFunction:self options:0x20000000 sync:YES completionHandler:].
+// _MTLDevice's default -compiler returns nil; provide a lazily initialized MTLCompiler with device:nil
+// so Metal's global in-process MTLCompilerConnectionManager deserializes AIR reflection natively
+// (reflectionOnly skips GPU backend codegen).
+- (id)compiler {
+ static id sCompiler=nil;
+ static dispatch_once_t once;
+ dispatch_once(&once,^{
+  Class cls=objc_getClass("MTLCompiler");
+  SEL initSel=sel_registerName("initWithTargetData:cacheUUID:pluginPath:device:compilerFlags:");
+  if(!cls || ![cls instancesRespondToSelector:initSel])return;
+  uint8_t uuid[32]={};
+  NSString *pluginPath=@"/System/Library/PrivateFrameworks/AGXCompilerCore.framework/AGXCompilerCore";
+  typedef id (*NBCompilerInitIMP)(id,SEL,dispatch_data_t,const uint8_t *,NSString *,id,uint64_t);
+  id obj=[cls alloc];
+  if(obj)sCompiler=((NBCompilerInitIMP)objc_msgSend)(obj,initSel,dispatch_data_empty,uuid,pluginPath,nil,0);
+ });
+ return sCompiler;
+}
+#endif
 - (NSString *)productName {return gName;}
 - (NSString *)vendorName {char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);return [NSString stringWithUTF8String:name];}
 - (MTLSize)maxThreadsPerThreadgroup {
