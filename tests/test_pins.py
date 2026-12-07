@@ -165,7 +165,7 @@ def main() -> int:
         if not path.is_file() or path.suffix not in source_suffixes:
             continue
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith(("AdrenoMetal-reference/", "build/", "third_party/")):
+        if rel.startswith(("AdrenoMetal-reference/", "build/", "third_party/", ".kernel/", ".deps/", ".git/")):
             continue
         head = "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[:8])
         if "SPDX-License-Identifier:" not in head:
