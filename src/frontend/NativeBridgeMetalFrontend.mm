@@ -1310,7 +1310,7 @@ extern "C" bool native_bridge_metal_purge_counts(uint64_t out[16]) {return gDevi
 // so the blocks it empties go with the rest), then the runtime's parked objects and its spare and kept empty blocks (bridge patches
 // 0021 and 0034), as Metal's resource cache gives memory back. The bytes discarded.
 extern "C" uint64_t native_bridge_metal_relieve_memory(void) {
- trimHeldImports(true);
+ trimHeldImports(false);
  const uint64_t discarded=native_bridge_metal_purge(0,0);
  if(gDevice)gPressureEvents[2]+=nmb_device_release_kept_memory(gDevice);
  return discarded;
@@ -1495,8 +1495,24 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
 }
 @implementation NBTexture {
  uint8_t _purgeCounted;   // as NBBuffer's
+ std::atomic<uint32_t> _surfaceLocks;
 }
-- (BOOL)purgeHold:(BOOL)hold {if(hold)return nmb_texture_hold(_handle);nmb_texture_unhold(_handle);return NO;}
+- (BOOL)purgeHold:(BOOL)hold {
+ if(hold) {
+  if(_surface) {
+   (void)IOSurfaceSetPurgeable(_surface,kIOSurfacePurgeableNonVolatile,nullptr);
+   if(IOSurfaceLock(_surface,kIOSurfaceLockAvoidSync,nullptr)==0)_surfaceLocks.fetch_add(1,std::memory_order_relaxed);
+  }
+  return nmb_texture_hold(_handle);
+ }
+ nmb_texture_unhold(_handle);
+ if(_surface) {
+  uint32_t locks=_surfaceLocks.load(std::memory_order_relaxed);
+  while(locks && !_surfaceLocks.compare_exchange_weak(locks,locks-1,std::memory_order_relaxed)){}
+  if(locks)IOSurfaceUnlock(_surface,kIOSurfaceLockAvoidSync,nullptr);
+ }
+ return NO;
+}
 - (NSUInteger)allocatedSize {return nmb_texture_allocated_size(_handle);}
 - (BOOL)isAliasable {return nmb_texture_is_aliasable(_handle);}
 - (void)makeAliasable {if(!nmb_texture_make_aliasable(_handle))NBLOG(@"native-metal: texture makeAliasable: %@",lastError());}
@@ -1507,7 +1523,7 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
 - (void)dealloc {
  DetailSpan timing(5,(uintptr_t)_handle);
  if(_purgeCounted)countPurgeable(_purgeCounted,0,nmb_texture_allocated_size(_handle));
- nmb_texture_release(_handle);if(_surface){if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}
+ nmb_texture_release(_handle);if(_surface){for(uint32_t locks=_surfaceLocks.exchange(0,std::memory_order_relaxed);locks;--locks)IOSurfaceUnlock(_surface,kIOSurfaceLockAvoidSync,nullptr);if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}
  // What it was made of (a viewed texture, a buffer, a heap) may be discarded now: the age timer runs again if that waits for it.
  if(_parent || _parentHeap || _buffer)armPurgeAge();
 }
