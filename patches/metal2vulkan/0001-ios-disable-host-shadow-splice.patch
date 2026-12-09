@@ -1,0 +1,53 @@
+From: MaliMetal <malimetal@local>
+Subject: [PATCH] shadow_splice: force GPU shadow writeback on iOS/Mali-G52
+
+On iOS with Mali-G52 (nonCoherentAtomSize = 64), unaligned no-copy / IOSurface
+textures such as SpringBoard's 756x1638 BGRA8 App Switcher snapshot
+(bytesPerRow = 3024, 3024 % 64 = 16) trigger shadow_splice::splices() == true.
+That routes shadow merges and copy-backs onto the async CPU completion worker
+(MergeDrain::run -> store_differing), which stores directly through the raw
+userspace VA pointer (host: *mut u8). If SpringBoard concurrently unmaps or
+changes VM protection on that VA before the command buffer finishes draining,
+store_differing faults with SIGSEGV (EXC_BAD_ACCESS) and triggers a Respring.
+
+Returning false on target_os = "ios" keeps shadow merges (ShadowMerge compute
+shader) and copy-backs (vkCmdCopyImageToBuffer) on the GPU path, which writes
+through the Mali MMU to physical pages already pinned in EL1 by
+NativeMaliMethodBoImportHost (IOMemoryDescriptor::prepare()). Host builds and
+unit tests remain unchanged.
+
+diff --git a/crates/metal2vulkan-runtime/src/shadow_splice.rs b/crates/metal2vulkan-runtime/src/shadow_splice.rs
+--- a/crates/metal2vulkan-runtime/src/shadow_splice.rs
++++ b/crates/metal2vulkan-runtime/src/shadow_splice.rs
+@@ -92,12 +92,25 @@ const EDGE_ALIGNMENT: u64 = 16;
+ /// copies or the shader writes of texels that share a line with bytes beside them failed, or have
+ /// no answer yet.
+ pub(crate) fn splices(checks: &InPlaceChecks, class: PagesClass) -> bool {
+-    [Access::Copies, Access::Writes].into_iter().any(|access| {
+-        matches!(
+-            checks.decided(class, access, RowEnds::InLines),
+-            Verdict::Failed | Verdict::Pending
+-        )
+-    })
++    #[cfg(target_os = "ios")]
++    {
++        // Mali-G52 on iOS imports no-copy / IOSurface buffers via NativeMaliMethodBoImportHost,
++        // whose backing physical pages are pinned in EL1 by IOMemoryDescriptor::prepare().
++        // Keeping shadow merges and copy-backs on the GPU path avoids async CPU writes
++        // (MergeDrain::run -> store_differing) into userspace VAs that SpringBoard may
++        // concurrently unmap or re-protect while a command buffer is completing.
++        let _ = (checks, class);
++        false
++    }
++    #[cfg(not(target_os = "ios"))]
++    {
++        [Access::Copies, Access::Writes].into_iter().any(|access| {
++            matches!(
++                checks.decided(class, access, RowEnds::InLines),
++                Verdict::Failed | Verdict::Pending
++            )
++        })
++    }
+ }
+ 
+ /// The class of host pages a no-copy buffer's bytes lie in, as the device's check measures them:

@@ -19,6 +19,9 @@ fi
 if [ -z "$(git -C "$metal2vulkan" status --porcelain)" ]; then
     # Apply 0063 only (0064 is macOS-only and fails on iOS copied.rs:1252).
     git -C "$metal2vulkan" apply "$adrenometal/bridge/patches/0063-main-optimizations-on-development-46e7cc96.patch"
+    # Force GPU shadow merge/copy-back on iOS/Mali-G52 so async CPU store_differing
+    # never faults on userspace VAs concurrently unmapped/re-protected by SpringBoard.
+    git -C "$metal2vulkan" apply "$root/patches/metal2vulkan/0001-ios-disable-host-shadow-splice.patch"
     # metal2vulkan@46e7cc96 omits the non-linux/non-macos fallback for read_pages()
     # in copied.rs (later added on main). Append the exact fallback for aarch64-apple-ios.
     copied_rs="$metal2vulkan/crates/metal2vulkan-runtime/src/copied.rs"
