@@ -9,8 +9,8 @@
 
 - **完整驱动 iOS 16 界面**：已在 `merlinx` 真机上支撑 `backboardd`、`SpringBoard`、QuartzCore 可编程混合（`luma_boost_lph`）、锁屏与多任务视图。
 - **无 DRM 原生 PanVK（`mesa-26.3.1`，`fec8830e`）**：共维护 18 个补丁（`0001..0011`、`0018..0024`），彻底剥离 `libdrm` 与 `/dev/dri`，实现 `pan_kmod_native_mali` 适配层、Mach-O 无 GNU build-id 兼容（`0019`）、Darwin EL0 `CTR_EL0`/`DC` 指令防陷入（`0020`）、模拟 timeline semaphore（`0021`）、QuartzCore 所需的 `VK_EXT_rasterization_order_attachment_access`（`0022`）、零拷贝 `VK_EXT_external_memory_host` + EL1 BO sync（`0023`），以及将 `tiler_heap` wired 内存上限从 128 MiB 收敛至 16 MiB（`0024`）。
-- **iOS 16 真机联调修复**：完成 iOS 交叉编译适配（`825aa92`）、运行时 `SIGSEGV` 修复（`42b2e68`）、GPU ID 修正（`6730e21`）、XPC 沙盒打通（`23212f6`）、纹理 CPU 读写 `purgeHold` 保护（`9145168`），以及针对多任务 `StagedScatter::drain` 在 `R1:4` Jetsam 期间被回收页面的 `IOSurface` 锁页保护。
-- **后续计划**：验证 `IOSurface` 锁页彻底消除多任务 Respring；审计非一致性总线 GPU→CPU 缓存失效；评估并规划将绑定的 `AdrenoMetal` 从 `cc0a4e8e` 迁移至上游新基线（`bfb49d4e`，领先 76 个提交，含 `metal2vulkan` runtime v2、零拷贝原地 host-import 纹理、Phase 2 wired 内存回收及交互级合成器工作线程调度）。
+- **iOS 16 真机联调修复（0 Respring 已验证）**：完成 iOS 交叉编译适配（`825aa92`）、运行时 `SIGSEGV` 修复（`42b2e68`）、GPU ID 修正（`6730e21`）、XPC 沙盒打通（`23212f6`）、`purgeHold:NO` 配对泄漏修复（`d722306`）、`IOSurface` usecount 锁页修复（`f02d274`），以及 `patches/metal2vulkan/0001-ios-disable-host-shadow-splice.patch`（`763ffaa`，在 iOS 上禁用异步 CPU `shadow_splice` 写回以消除 `MergeDrain::run -> store_differing` `SIGSEGV`）。已在 `merlinx` 真机实测 340 秒以上 **0 次 SpringBoard Respring**。
+- **后续计划（Step 4）**：审计非一致性总线 GPU→CPU 缓存失效；优化 Bifrost v7 着色器管线缓存持久化；按需规划将绑定的 `AdrenoMetal` 从 `cc0a4e8e` 迁移至上游新基线（`bfb49d4e`，领先 76 个提交，含 `metal2vulkan` runtime v2、零拷贝原地 host-import 纹理、Phase 2 wired 内存回收及交互级合成器工作线程调度）。
 
 ## 分层数据流
 

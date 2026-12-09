@@ -5,13 +5,11 @@
 
 - **MM0–MM3 (Scaffold, Dependency Pins, Userspace ABI v2 Client, `pan_kmod` Seam)**: `deps/deps.toml`, `src/native_mali/`, `src/backend/native_mali_kmod.*`, and Mesa patches `0001..0011`, `0018`.
 - **MM4–MM5 (PanVK Device + Metal Plugin on iOS 16)**: Mach-O build-id (`0019`), Darwin EL0 cache-op trap guards (`0020`), emulated timeline semaphores (`0021`), `VK_EXT_rasterization_order_attachment_access` (`0022`), zero-copy `VK_EXT_external_memory_host` + EL1 BO sync (`0023`), `tiler_heap` 16 MiB cap (`0024`), iOS cross-compile (`825aa92`), `SIGSEGV`/`gpuid`/XPC sandbox fixes (`42b2e68`, `6730e21`, `23212f6`).
-- **MM6–MM7 (QuartzCore / System UI Bring-Up)**: `backboardd`, `SpringBoard`, Lock Screen, Home Screen, and App Switcher live on `merlinx` (`9145168` `purgeHold` + `IOSurface` pinning in progress).
+- **MM6–MM7 (QuartzCore / System UI Bring-Up & 0-Respring Stability)**: `backboardd`, `SpringBoard`, Lock Screen, Home Screen, and App Switcher live on `merlinx`; `purgeHold` pairing leak (`d722306`), `IOSurface` use-count pinning (`f02d274`), and `0001-ios-disable-host-shadow-splice.patch` (`763ffaa`) hardware-verified with **0 SpringBoard Resprings** across 340 s+ runs.
 
-## Active Backlog (Prioritized)
+## Active Backlog (Prioritized — Step 4)
 
-1. **Verify `IOSurface` Pinning Eliminates App Switcher Resprings**
-   - Hardware-test `NBTexture::purgeHold:` `IOSurfaceSetPurgeable(NonVolatile)` + `IOSurfaceLock(kIOSurfaceLockAvoidSync)` and `trimHeldImports(false)` under App Switcher `R1:4` Jetsam storms.
-2. **Audit Non-Coherent Post-GPU Cache Invalidation**
+1. **Audit Non-Coherent Post-GPU Cache Invalidation**
    - Verify GPU-to-CPU `invalidateForCpu` coverage on imported `IOSurface` BOs to eliminate transient horizontal black-line flashes.
 3. **Migrate Pinned `UniXNU/AdrenoMetal` (`cc0a4e8e` -> `bfb49d4e`, +76 Commits) — Scheduled for Post-Step-3 Stabilization**
    - Full assessment below.

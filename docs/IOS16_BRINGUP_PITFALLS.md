@@ -38,10 +38,15 @@ This document distills the concrete bugs and platform quirks solved while bringi
 - **Root cause**:
   1. `NBTexture::purgeHold:` only held `metal2vulkan`'s internal Vulkan BO (`nmb_texture_hold`), **never locking or un-volatilizing the backing `IOSurfaceRef`**. Worse, `IOSurfaceIncrementUseCount` was gated to `backboardd` (`gCountsSurfaceUse = nativeIsRenderServer()`), so `SpringBoard` surfaces were completely unprotected.
   2. Under `R1:4` memory pressure, XNU VM purged `kIOSurfacePurgeableVolatile` `IOSurface` pages out from under `StagedScatter::drain`'s background CPU write loop, while `native_bridge_metal_relieve_memory()` also called `trimHeldImports(true)`.
-- **Fix**:
-  - Pin `_surface` during `NBTexture::purgeHold:YES` via `IOSurfaceSetPurgeable(_surface, kIOSurfacePurgeableNonVolatile, nullptr)` + `IOSurfaceLock(_surface, kIOSurfaceLockAvoidSync, nullptr)`, releasing symmetrically in `purgeHold:NO` (after `StagedScatter::drain` completes) and `dealloc`.
+- **Fix (`d722306`, `f02d274`)**:
+  - Fix `purgeHold:NO` pairing leak (`d722306`) and pin `_surface` via `IOSurface` use-count + `IOSurfaceSetPurgeable(NonVolatile)` + `IOSurfaceLock(kIOSurfaceLockAvoidSync)` (`f02d274`), releasing symmetrically in `purgeHold:NO` and `dealloc`.
   - Use `trimHeldImports(false)` in `native_bridge_metal_relieve_memory()` so live surface imports are not dropped mid-flight.
 
-## 7. Non-Coherent Bus & Visual Artifacts (Ongoing)
+## 7. Unaligned `IOSurface` Async CPU `shadow_splice` `SIGSEGV` (`763ffaa`)
+
+- **Symptom**: Even after `IOSurface` pinning, unaligned textures such as SpringBoard's `756×1638` BGRA8 App Switcher snapshot (`bytesPerRow = 3024`, `3024 % 64 = 16` against Mali-G52 `nonCoherentAtomSize = 64`) triggered `shadow_splice::splices() == true`, routing shadow writebacks to async CPU `MergeDrain::run -> store_differing` through raw userspace VA (`host: *mut u8`) and faulting with `SIGSEGV` if SpringBoard unmapped or changed VM protection concurrently.
+- **Fix (`763ffaa`)**: Added `patches/metal2vulkan/0001-ios-disable-host-shadow-splice.patch` to return `false` on `target_os = "ios"`, keeping shadow merges (`ShadowMerge` compute shader) and copy-backs (`vkCmdCopyImageToBuffer`) on the GPU path targeting physical pages already pinned in EL1 by `NativeMaliMethodBoImportHost`. Verified on `merlinx` with **0 SpringBoard Resprings**.
+
+## 8. Non-Coherent Bus & Visual Artifacts (Ongoing)
 
 - On non-coherent platforms like MT6768, `VK_EXT_external_memory_host` zero-copy `IOSurface` textures require **both** pre-submit CPU-to-GPU clean (`clean_dcache64`, already wired in `0023`) and post-GPU GPU-to-CPU invalidate (`flush_dcache64`) before CPU scanout (`offline-legacy-cpu-present=1`) or CPU readback. Missing post-GPU invalidates show up as thin horizontal black cache-line flashes during rapid transitions.

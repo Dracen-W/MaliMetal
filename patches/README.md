@@ -30,6 +30,12 @@ This series builds a **self-contained, DRM-free PanVK Bifrost v7** Vulkan driver
 
 *(Numbers `0012`–`0017` were retired/folded during the `mesa-26.2.6` -> `mesa-26.3.1` rebase.)*
 
+## `metal2vulkan` Runtime Patches (`patches/metal2vulkan/`)
+
+| Patch | Area | Purpose |
+| --- | --- | --- |
+| `0001-ios-disable-host-shadow-splice.patch` | `metal2vulkan-runtime` (`shadow_splice.rs`) | Returns `false` from `shadow_splice::splices()` on `target_os = "ios"` so unaligned `IOSurface` textures (e.g. SpringBoard's `756×1638` App Switcher snapshot, `bytesPerRow = 3024`, `3024 % 64 = 16`) stay on the GPU `ShadowMerge` / `vkCmdCopyImageToBuffer` path backed by EL1-pinned pages instead of faulting with `SIGSEGV` in async CPU `MergeDrain::run -> store_differing` (`763ffaa`). |
+
 ## `struct pan_kmod_ops` Mapping
 
 | `pan_kmod_ops` Member | `native_mali_kmod` Facade | Status |
