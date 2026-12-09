@@ -1496,10 +1496,20 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
 @implementation NBTexture {
  uint8_t _purgeCounted;   // as NBBuffer's
  std::atomic<uint32_t> _surfaceLocks;
+ std::atomic<uint32_t> _surfaceUseHolds;
 }
+// Non-render-server processes (e.g. SpringBoard) have gCountsSurfaceUse == false, so
+// IOSurfaceIsInUse() stays false even while a command buffer is in flight. IOSurfaceLock alone
+// does not stop FrontBoard/SpringBoard snapshot eviction or IOSurfaceSetPurgeable(Empty) from
+// reclaiming pages while metal2vulkan's background completion thread is still running
+// ShadowSplices::drain / store_differing on unaligned-pitch (non-64B-multiple, e.g. 756x1638
+// 3024 B/row) shadowed textures. Pair IOSurfaceIncrementUseCount/DecrementUseCount with
+// purgeHold: so every in-flight IOSurface reports InUse until command-buffer completion (disown).
 - (BOOL)purgeHold:(BOOL)hold {
  if(hold) {
   if(_surface) {
+   IOSurfaceIncrementUseCount(_surface);
+   _surfaceUseHolds.fetch_add(1,std::memory_order_relaxed);
    (void)IOSurfaceSetPurgeable(_surface,kIOSurfacePurgeableNonVolatile,nullptr);
    if(IOSurfaceLock(_surface,kIOSurfaceLockAvoidSync,nullptr)==0)_surfaceLocks.fetch_add(1,std::memory_order_relaxed);
   }
@@ -1510,6 +1520,9 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
   uint32_t locks=_surfaceLocks.load(std::memory_order_relaxed);
   while(locks && !_surfaceLocks.compare_exchange_weak(locks,locks-1,std::memory_order_relaxed)){}
   if(locks)IOSurfaceUnlock(_surface,kIOSurfaceLockAvoidSync,nullptr);
+  uint32_t uses=_surfaceUseHolds.load(std::memory_order_relaxed);
+  while(uses && !_surfaceUseHolds.compare_exchange_weak(uses,uses-1,std::memory_order_relaxed)){}
+  if(uses)IOSurfaceDecrementUseCount(_surface);
  }
  return NO;
 }
@@ -1523,7 +1536,7 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
 - (void)dealloc {
  DetailSpan timing(5,(uintptr_t)_handle);
  if(_purgeCounted)countPurgeable(_purgeCounted,0,nmb_texture_allocated_size(_handle));
- nmb_texture_release(_handle);if(_surface){for(uint32_t locks=_surfaceLocks.exchange(0,std::memory_order_relaxed);locks;--locks)IOSurfaceUnlock(_surface,kIOSurfaceLockAvoidSync,nullptr);if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}
+ nmb_texture_release(_handle);if(_surface){for(uint32_t locks=_surfaceLocks.exchange(0,std::memory_order_relaxed);locks;--locks)IOSurfaceUnlock(_surface,kIOSurfaceLockAvoidSync,nullptr);for(uint32_t uses=_surfaceUseHolds.exchange(0,std::memory_order_relaxed);uses;--uses)IOSurfaceDecrementUseCount(_surface);if(_counted)IOSurfaceDecrementUseCount(_surface);CFRelease(_surface);}
  // What it was made of (a viewed texture, a buffer, a heap) may be discarded now: the age timer runs again if that waits for it.
  if(_parent || _parentHeap || _buffer)armPurgeAge();
 }
@@ -1658,6 +1671,15 @@ static uint64_t flushSurfaces(NSMutableSet *surfaces) {
 }
 static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
+ // TEMPORARY DEBUG: record the backing kind (IOSurface vs no-copy) of large unaligned-pitch
+ // (>2 MiB, non-64B-multiple row) shadowed textures that trigger ShadowSplices::drain CPU writeback.
+ if((row%64) && (uint64_t)row*d.height>=(2u<<20)) {
+  static std::atomic<int> unalignedLogged{0};
+  if(unalignedLogged.fetch_add(1)<8)
+   GLOG(@"native-metal: large unaligned shadow texture %lux%lu row=%lu off=%lu kind=%s proc=%s",
+        (unsigned long)d.width,(unsigned long)d.height,(unsigned long)row,(unsigned long)offset,
+        surface?"iosurface":(buffer.wrapped?"no-copy":"buffer"),getprogname());
+ }
  NmbTexture *handle=nmb_texture_new_on_buffer(buffer.handle,&descriptor,offset,row,surface);
  if(!handle){NBLOG(@"native-metal: texture over buffer refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
