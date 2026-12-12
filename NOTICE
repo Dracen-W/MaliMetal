@@ -38,11 +38,13 @@ AdrenoMetal — the upstream project this port is based on
   Imported file: src/bridge/NativeMetalObjects.h, byte-identical to
   bridge/NativeMetalObjects.h at the pinned revision.
   sha256 f499037ea7827897fc69b965863f93872378dc18fda6350cb20b5bbb071c09df
-  Imported files, byte-identical to the pinned revision:
+  Imported header, byte-identical to the pinned revision:
     src/frontend/NativeBridgeMetalFrontend.h
       sha256 5ec91f2f515c352890f6a6f95215e959ecf6728af1a411e0e4f2a78b5192829c
+  Imported frontend derived from the pinned revision (with iOS 16 bring-up
+  fixes: configurable _MTLDevice size, purgeHold:NO pairing, IOSurface usecount):
     src/frontend/NativeBridgeMetalFrontend.mm
-      sha256 0473d35b61a1bfed68e591300cdff8d89aafae78c1439cb26f268e1b03f345d4
+      sha256 584ea6756d81e22115ccb098bba1f7b5fe97e121b1994df8352d61049c6db460
   They keep their SPDX-License-Identifier: MIT lines; tests/test_pins.py
   enforces the hashes and the attribution.
 

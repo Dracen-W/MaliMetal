@@ -34,7 +34,7 @@ Userspace never touches GPU registers or physical addresses directly. Every memo
 | --- | --- | --- | --- |
 | [Mesa](https://gitlab.freedesktop.org/mesa/mesa) | `mesa-26.3.1` (`fec8830e9c94`) | MIT | PanVK Bifrost v7, Bifrost compiler, `pan_kmod` (`patches/mesa/`) |
 | [metal2vulkan](https://github.com/steelbrain/metal2vulkan) | `46e7cc96a284` | GPL-2.0-or-later OR LGPL-3.0-or-later (elected GPLv2) | Metal-to-Vulkan runtime behind `NativeMetalObjects` |
-| [AdrenoMetal](https://github.com/UniXNU/AdrenoMetal) | `cc0a4e8e57d2` | MIT | Metal frontend & bridge source (upstream +76 commits tracked in `docs/TODO.md`) |
+| [AdrenoMetal](https://github.com/UniXNU/AdrenoMetal) | [`cc0a4e8e57d2`](https://github.com/UniXNU/AdrenoMetal/tree/cc0a4e8e57d20f4a4698753c2530875f2b10c0ca) | MIT | Metal frontend & bridge source (upstream +76 commits tracked in `docs/TODO.md`) |
 
 Verify checkouts before building:
 
