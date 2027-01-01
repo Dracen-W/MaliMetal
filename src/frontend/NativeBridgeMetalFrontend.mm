@@ -1,3 +1,4 @@
+#include <fcntl.h>
 // SPDX-License-Identifier: MIT
 // Native Metal API frontend over the bridge (bridge/NativeMetalObjects.h): the metal2vulkan runtime on Turnip, on the Adreno 740 through
 // NativeAdreno. Same shape as the offline frontend: the device is a dynamically allocated subclass of the target's own _MTLDevice that
@@ -644,8 +645,11 @@ __attribute__((weak)) volatile uint32_t native_prime_inventory_failed;
 __attribute__((weak)) volatile uint32_t native_prime_scope;              // 0 no pass yet, 1 loaded bundles only, 2 the whole system
 }
 #endif
+static void nbTrace(const char *tag,uint32_t a,uint32_t b){char p[96];snprintf(p,sizeof p,"/NativeMali/%s_%u_%08x",tag,a,b);int fd=open(p,O_RDONLY);if(fd>=0)close(fd);}
 static void refuseSurface(uint32_t step,IOSurfaceRef surface,MTLTextureDescriptor *d,NSUInteger plane,uint64_t offset,uint64_t row) {
+ noteProblem([NSString stringWithFormat:@"native-metal: surface refused step %u fmt %08x", step, surface?(uint32_t)IOSurfaceGetPixelFormat(surface):0]);
  gSurfaceRefusals++;
+ nbTrace("SR",step,surface?(uint32_t)IOSurfaceGetPixelFormat(surface):0);
  SurfaceRefusal r={step,surface?IOSurfaceGetPixelFormat(surface):0,surface?(uint32_t)IOSurfaceGetPlaneCount(surface):0,(uint32_t)plane,
                    d?(uint32_t)d.pixelFormat:0,offset,row,surface?IOSurfaceGetAllocSize(surface):0,d?d.width:0,d?d.height:0,
                    surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,textureRotation(d),textureFlag(d,"framebufferOnly")};
@@ -5176,6 +5180,7 @@ static void fillBaseLimits(id device);
  NBTexture *texture=planes>=2?textureOnSurface(buffer,d,surface,plane,start-(uintptr_t)base,row):textureOnBuffer(buffer,d,start-(uintptr_t)base,row,true);
  if(!texture){refuseSurface(5,surface,d,plane,start-(uintptr_t)base,row);return nil;}
  if(gLogTextures)logTexture("iosurface",d,surface,plane,base,start-(uintptr_t)base,row,texture!=nil);
+ {static std::atomic<bool> dicho;if(!dicho.exchange(true))nbTrace("SOK",0,0);}
  gSurfaceTextures++;texture.surface=(IOSurfaceRef)CFRetain(surface);[texture countUse];return (id<MTLTexture>)texture;
 }
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
